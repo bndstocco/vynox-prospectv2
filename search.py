@@ -228,19 +228,24 @@ def _base_from() -> str:
     return "FROM empresas e LEFT JOIN leads l ON l.cnpj = e.cnpj"
 
 
-def count_empresas(filters: dict) -> int:
+COUNT_CAP = 50000
+
+
+def count_empresas(filters: dict, max_count: int = COUNT_CAP) -> int:
     where_sql, params = build_where(filters)
     site_status = (filters.get("possui_site") or filters.get("site_status") or "").strip().upper()
     whatsapp_filter = filters.get("whatsapp_confirmado")
     needs_leads = (
         site_status not in ("", "TODOS", "TODAS")
         or whatsapp_filter is True
-        or str(whatsapp_filter).upper() in ("SIM", "NAO", "NÃO")
+        or str(whatsapp_filter).upper() in ("SIM", "NAO", "NÃƒO")
     )
     from_sql = _base_from() if needs_leads else "FROM empresas e"
     conn = get_connection()
     try:
-        row = conn.execute(f"SELECT COUNT(*) as c {from_sql} {where_sql}", params).fetchone()
+        # Bounded count avoids full scans on 70M+ rows for broad filters.
+        sql = f"SELECT COUNT(*) as c FROM (SELECT 1 {from_sql} {where_sql} LIMIT ?)"
+        row = conn.execute(sql, params + [int(max_count)]).fetchone()
     finally:
         conn.close()
     return int(row["c"] if row else 0)
@@ -327,18 +332,28 @@ def distinct_ufs() -> list[str]:
 
 
 def get_municipios(uf: str = "") -> list[str]:
+    uf = (uf or "").strip().upper()
     conn = get_connection()
-    if uf and uf.upper() != "TODOS":
+    try:
+        if uf and uf not in ("TODOS", "TODAS"):
+            # Covering index idx_empresas_uf_mun makes this index-only.
+            rows = conn.execute(
+                "SELECT DISTINCT municipio_nome FROM empresas WHERE uf = ? AND municipio_nome IS NOT NULL AND TRIM(municipio_nome) != '' ORDER BY municipio_nome LIMIT 5000",
+                (uf,),
+            ).fetchall()
+            return [r["municipio_nome"] for r in rows]
+        # Avoid DISTINCT over 70M+ rows; use reference table.
         rows = conn.execute(
-            "SELECT DISTINCT municipio_nome FROM empresas WHERE uf = ? AND municipio_nome IS NOT NULL AND TRIM(municipio_nome) != '' ORDER BY municipio_nome LIMIT 2000",
-            (uf.upper(),),
+            "SELECT nome FROM municipios WHERE nome IS NOT NULL AND TRIM(nome) != '' ORDER BY nome LIMIT 6000"
         ).fetchall()
-    else:
+        if rows:
+            return [r["nome"] for r in rows]
         rows = conn.execute(
             "SELECT DISTINCT municipio_nome FROM empresas WHERE municipio_nome IS NOT NULL AND TRIM(municipio_nome) != '' ORDER BY municipio_nome LIMIT 5000"
         ).fetchall()
-    conn.close()
-    return [r["municipio_nome"] for r in rows]
+        return [r["municipio_nome"] for r in rows]
+    finally:
+        conn.close()
 
 
 def get_cnaes(termo: str = "", limit: int = 100) -> list[dict]:

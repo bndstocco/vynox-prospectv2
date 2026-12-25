@@ -798,6 +798,26 @@ def get_import_history(limit: int = 20) -> List[Dict]:
     return [dict(r) for r in rows]
 
 
+def reset_import_competencia(competencia: str) -> Dict[str, int]:
+    """Remove tracking da importação da competência para permitir reimportação completa."""
+    competencia = (competencia or "").strip()
+    if not competencia:
+        raise ValueError("Competência inválida.")
+    conn = get_connection()
+    try:
+        _ensure_import_file_table(conn)
+        cur = conn.cursor()
+        cur.execute("DELETE FROM import_files WHERE competencia=?", (competencia,))
+        files_deleted = cur.rowcount
+        cur.execute("DELETE FROM importacoes WHERE competencia=?", (competencia,))
+        imports_deleted = cur.rowcount
+        cur.execute("DROP TABLE IF EXISTS stg_empresas")
+        conn.commit()
+        return {"files_deleted": int(files_deleted), "imports_deleted": int(imports_deleted)}
+    finally:
+        conn.close()
+
+
 def get_db_stats() -> Dict:
     conn = get_connection()
     cur = conn.cursor()

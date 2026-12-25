@@ -21,9 +21,18 @@ from importer import (
     get_import_history,
     plan_import_order,
     detect_kind,
+    reset_import_competencia,
     RECEITA_DIR,
 )
-from search import search_empresas, count_empresas, export_empresas_csv, get_distinct_ufs, get_municipios, get_cnaes
+from search import (
+    search_empresas,
+    count_empresas,
+    export_empresas_csv,
+    get_distinct_ufs,
+    get_municipios,
+    get_cnaes,
+    COUNT_CAP,
+)
 from crm import (
     LEAD_STATUSES,
     add_lead_from_empresa,
@@ -103,11 +112,11 @@ def cached_ufs():
 
 
 @st.cache_resource(show_spinner=False)
-def initialize_database_once(schema_version: int = 3):
-    init_db()
+def initialize_database_once(schema_version: str = "v3"):
+    init_db(schema_version=schema_version)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def cached_municipios(uf: str):
     return get_municipios(uf)
 
@@ -125,7 +134,7 @@ def cached_sidebar_summary():
             "SELECT competencia, status, started_at, finished_at, total_empresas FROM importacoes ORDER BY id DESC LIMIT 1"
         ).fetchone()
         completed = conn.execute(
-            "SELECT competencia, total_empresas FROM importacoes WHERE status='concluido' ORDER BY id DESC LIMIT 1"
+            "SELECT competencia, total_empresas, finished_at, started_at FROM importacoes WHERE status='concluido' ORDER BY id DESC LIMIT 1"
         ).fetchone()
         setting = conn.execute(
             "SELECT value FROM app_settings WHERE key='receita_competencia'"
@@ -137,37 +146,75 @@ def cached_sidebar_summary():
             "SELECT value FROM app_settings WHERE key='receita_total_empresas'"
         ).fetchone()
 
-        if (
-            completed
-            and completed["total_empresas"] is not None
-            and (not latest or latest["status"] == "concluido")
-        ):
-            company_count = int(completed["total_empresas"])
-        else:
-            refresh_count = bool(latest and latest["status"] in ("erro", "cancelado"))
-            if stored_count and stored_count["value"] not in (None, "") and not refresh_count:
+        company_count = None
+        if stored_count and stored_count["value"] not in (None, ""):
+            try:
                 company_count = int(stored_count["value"])
-            else:
-                company_count = int(conn.execute("SELECT COUNT(*) FROM empresas").fetchone()[0])
-                conn.execute(
-                    "INSERT INTO app_settings (key, value) VALUES ('receita_total_empresas', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (str(company_count),),
-                )
-                conn.commit()
+            except Exception:
+                company_count = None
+        if company_count is None and completed and completed["total_empresas"] is not None:
+            company_count = int(completed["total_empresas"])
+        if company_count is None:
+            sidecar = Path(DATA_DIR) / "empresa_count.txt"
+            if sidecar.exists():
+                try:
+                    company_count = int(sidecar.read_text(encoding="utf-8").strip())
+                except Exception:
+                    company_count = None
+        # No COUNT(*) here: keep sidebar fast on 70M+ rows.
 
+        competencia = (
+            (setting["value"] if setting and setting["value"] else "")
+            or (completed["competencia"] if completed and completed["competencia"] else "")
+            or (latest["competencia"] if latest and latest["competencia"] else "")
+        )
+        last = (
+            (last_import["value"] if last_import and last_import["value"] else "")
+            or (completed["finished_at"] or completed["started_at"] if completed else "")
+            or (latest["finished_at"] or latest["started_at"] if latest else "")
+        )
         return {
-            "competencia": (
-                latest["competencia"] if latest and latest["competencia"]
-                else setting["value"] if setting and setting["value"]
-                else ""
-            ),
+            "competencia": competencia,
             "empresas": company_count,
-            "last_import": (
-                last_import["value"] if last_import and last_import["value"]
-                else latest["finished_at"] or latest["started_at"] if latest else ""
-            ),
+            "last_import": last,
+            "import_status": (latest["status"] if latest else ""),
         }
+    finally:
+        conn.close()
+
+
+@st.cache_data(ttl=3600, show_spinner="Contando empresas (uma vez)...")
+def cached_empresa_count():
+    """Count companies once; cached/persisted so it doesn't run on every load."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT value FROM app_settings WHERE key='receita_total_empresas'").fetchone()
+        if row and row["value"] not in (None, ""):
+            try:
+                return int(row["value"])
+            except Exception:
+                pass
+        sidecar = Path(DATA_DIR) / "empresa_count.txt"
+        if sidecar.exists():
+            try:
+                return int(sidecar.read_text(encoding='utf-8').strip())
+            except Exception:
+                pass
+        count = int(conn.execute("SELECT COUNT(*) FROM empresas").fetchone()[0])
+        try:
+            sidecar.write_text(str(count), encoding='utf-8')
+        except Exception:
+            pass
+        try:
+            conn.execute(
+                "INSERT INTO app_settings(key,value) VALUES('receita_total_empresas',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(count),),
+            )
+            conn.commit()
+        except Exception:
+            pass  # DB may be locked by an import; sidecar/cache still avoids recount
+        return count
     finally:
         conn.close()
 
@@ -211,6 +258,8 @@ def page_dashboard():
 
     c = st.columns(4)
     company_count = stats.get("empresas")
+    if company_count is None:
+        company_count = cached_empresa_count()
     c[0].metric("Empresas importadas", f"{company_count:,}".replace(",", ".") if company_count is not None else "—")
     c[1].metric("Leads no CRM", f"{lead_stats.get('total_leads', 0):,}".replace(",", "."))
     c[2].metric("Contatados", f"{lead_stats.get('contatados', 0):,}".replace(",", "."))
@@ -393,7 +442,10 @@ def page_pesquisar():
     total = cached_search_count(filters)
     max_page = max(1, (total + page_size - 1) // page_size)
     page = min(page, max_page)
-    st.markdown(f"**{total:,}** empresas encontradas.".replace(",", "."))
+    if total >= COUNT_CAP:
+        st.markdown(f"**{total:,}+** empresas encontradas (contagem limitada para performance).".replace(",", "."))
+    else:
+        st.markdown(f"**{total:,}** empresas encontradas.".replace(",", "."))
 
     p1, p2, p3, _ = st.columns([1, 1, 1, 3])
     with p1:
@@ -1006,7 +1058,9 @@ def page_importacao():
     stats = cached_sidebar_summary()
     c1, c2, c3 = st.columns(3)
     company_count = stats.get("empresas")
-    c1.metric("Empresas na base", f"{company_count:,}".replace(",", ".") if company_count is not None else "0")
+    if company_count is None:
+        company_count = cached_empresa_count()
+    c1.metric("Empresas na base", f"{company_count:,}".replace(",", ".") if company_count is not None else "—")
     c2.metric("Competencia atual", stats.get("competencia") or "Nao importada")
     c3.metric("Ultima importacao", (stats.get("last_import") or "-")[:19])
 
@@ -1017,7 +1071,7 @@ def page_importacao():
         saved_url = RECEITA_BASE
     base_url = st.text_input("URL base da Receita Federal", value=saved_url)
 
-    colA, _ = st.columns([1, 2])
+    colA, colB = st.columns([1, 1])
     with colA:
         if st.button("Carregar competencias", type="primary"):
             try:
@@ -1026,15 +1080,29 @@ def page_importacao():
                 st.success(f"{len(comps)} competencias encontradas.")
             except Exception as e:
                 st.error(f"Erro ao listar competencias: {e}")
+    with colB:
+        st.caption("Selecione a competência no filtro (sem digitação).")
 
     comps = st.session_state.get("receita_competencias", [])
-    if comps:
-        selected_comp = st.selectbox("Competencia (YYYY-MM)", comps, index=len(comps) - 1)
+    saved_comp = (get_setting("receita_competencia") or "").strip()
+    options = list(dict.fromkeys([c for c in comps if c] + ([saved_comp] if saved_comp else [])))
+    if not options:
+        st.warning("Carregue as competências para selecionar.")
+        selected_comp = ""
     else:
-        selected_comp = st.text_input("Competencia (YYYY-MM)", value=get_setting("receita_competencia") or "")
+        default_idx = (len(options) - 1) if options else 0
+        if saved_comp and saved_comp in options:
+            # prefer latest available but keep saved visible; default to latest
+            default_idx = len(options) - 1
+        selected_comp = st.selectbox(
+            "Competência (filtro)",
+            options=options,
+            index=default_idx,
+            help="Escolha a competência da Receita Federal. Não é necessário digitar.",
+        )
 
     if selected_comp:
-        colL, colR = st.columns([1, 1])
+        colL, colR, colD = st.columns([1, 1, 1])
         with colL:
             if st.button("Listar arquivos da competencia"):
                 try:
@@ -1045,6 +1113,21 @@ def page_importacao():
                     st.error(f"Erro ao listar arquivos: {e}")
         with colR:
             st.caption("Carga completa: importe CNAEs, Municipios, Naturezas, Motivos, Paises, Qualificacoes, Empresas, Estabelecimentos, Socios e Simples.")
+        with colD:
+            confirm_reset = st.checkbox("Confirmar exclusão", key="confirm_reset_import")
+            if st.button("Excluir importação atual", disabled=not confirm_reset):
+                try:
+                    result = reset_import_competencia(selected_comp)
+                    clear_caches(include_base=True)
+                    st.session_state["receita_files"] = []
+                    st.success(
+                        f"Importação da competência {selected_comp} removida do histórico "
+                        f"({result['imports_deleted']} registro(s), {result['files_deleted']} arquivo(s) marcados). "
+                        "Agora você pode iniciar uma nova importação completa."
+                    )
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao excluir importação: {e}")
 
     files = st.session_state.get("receita_files", [])
     selected_files = []
@@ -1258,12 +1341,13 @@ def page_config():
         "empresas_importadas": summary.get("empresas"),
         "competencia": summary.get("competencia"),
         "ultima_importacao": summary.get("last_import"),
+        "import_status": summary.get("import_status"),
         "crm": cached_lead_stats(),
     })
 
 
 def main():
-    initialize_database_once(schema_version=3)
+    initialize_database_once(schema_version="v4")
     init_state()
     with st.sidebar:
         st.markdown("## Vynox Leads")

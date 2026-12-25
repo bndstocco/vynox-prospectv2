@@ -30,10 +30,13 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     path = db_path or DB_PATH
     conn = sqlite3.connect(path, check_same_thread=False, timeout=60)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=60000;")
+    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA temp_store=FILE;")
-    conn.execute("PRAGMA cache_size=-64000;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
+    conn.execute("PRAGMA cache_size=-262144;")
+    conn.execute("PRAGMA mmap_size=2147483648;")
     return conn
 
 
@@ -280,22 +283,56 @@ Conheça nosso trabalho: https://vynox.net.br/
 Posso preparar uma prévia para vocês?"""
 
 
-def init_db(db_path: Optional[str] = None) -> None:
+def init_db(db_path: Optional[str] = None, schema_version: str = "") -> None:
     with db_session(db_path) as conn:
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=60000;")
+
+        has_app_settings = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'"
+        ).fetchone()
+        has_empresas = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='empresas'"
+        ).fetchone()
+
+        # Skip DDL when schema already initialized (avoids locks/overhead on 70GB DB).
+        if schema_version and has_app_settings:
+            row = conn.execute("SELECT value FROM app_settings WHERE key='schema_version'").fetchone()
+            if row and (row["value"] or "") == str(schema_version):
+                return
+
+        # Core tables exist: avoid expensive executescript/writes on every boot (DB may be locked by import).
+        if has_empresas and has_app_settings:
+            try:
+                conn.execute("PRAGMA busy_timeout=0;")
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_settings(key,value) VALUES('schema_version',?)",
+                    (str(schema_version or "v4"),),
+                )
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
+            return
+
         conn.executescript(SCHEMA_SQL)
         from messages import DEFAULT_TEMPLATE, DEFAULT_TEMPLATE_NAME
 
         now = now_iso()
         row = conn.execute(
-            "SELECT id FROM message_templates ORDER BY is_default DESC, id ASC LIMIT 1"
+            "SELECT id, nome, conteudo, is_default FROM message_templates ORDER BY is_default DESC, id ASC LIMIT 1"
         ).fetchone()
         if row:
             template_id = row["id"]
-            conn.execute(
-                "UPDATE message_templates SET nome=?, conteudo=?, is_default=1, updated_at=? WHERE id=?",
-                (DEFAULT_TEMPLATE_NAME, DEFAULT_TEMPLATE, now, template_id),
+            needs_update = (
+                (row["nome"] or "") != DEFAULT_TEMPLATE_NAME
+                or (row["conteudo"] or "") != DEFAULT_TEMPLATE
+                or int(row["is_default"] or 0) != 1
             )
+            if needs_update:
+                conn.execute(
+                    "UPDATE message_templates SET nome=?, conteudo=?, is_default=1, updated_at=? WHERE id=?",
+                    (DEFAULT_TEMPLATE_NAME, DEFAULT_TEMPLATE, now, template_id),
+                )
             conn.execute("DELETE FROM message_templates WHERE id<>?", (template_id,))
         else:
             conn.execute(
@@ -311,7 +348,15 @@ def init_db(db_path: Optional[str] = None) -> None:
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", (k, v))
-        conn.commit()
+        if schema_version:
+            conn.execute(
+                "INSERT INTO app_settings(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(schema_version),),
+            )
+        try:
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        except Exception:
+            pass
 
 
 def get_setting(key: str, default: str = "") -> str:
