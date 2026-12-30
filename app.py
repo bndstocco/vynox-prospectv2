@@ -27,6 +27,7 @@ from importer import (
 from search import (
     search_empresas,
     count_empresas,
+    build_where,
     export_empresas_csv,
     get_distinct_ufs,
     get_municipios,
@@ -314,6 +315,17 @@ def page_dashboard():
             )
 
 
+def _search_cnpjs(filters: dict, limit: int = COUNT_CAP) -> list[str]:
+    where_sql, params = build_where(filters)
+    sql = f"SELECT e.cnpj FROM empresas e LEFT JOIN leads l ON l.cnpj = e.cnpj {where_sql} LIMIT ?"
+    conn = get_connection()
+    try:
+        rows = conn.execute(sql, params + [int(limit)]).fetchall()
+    finally:
+        conn.close()
+    return [r["cnpj"] for r in rows]
+
+
 def page_pesquisar():
     st.title("Pesquisar Empresas")
     st.caption("Pesquise na base da Receita Federal com filtros combinados.")
@@ -332,12 +344,36 @@ def page_pesquisar():
     )
     st.caption("Escolha um ou mais CNAEs para incluir na pesquisa. Sem seleção, o CNAE não restringe os resultados.")
 
+    niche_active = bool(selected_niche_labels)
+    if niche_active:
+        st.caption("Busca pelo CNAE principal do nicho para agilizar. Para incluir CNAEs secundários, limpe os nichos e use o filtro CNAE (codigo).")
+
+    selected_codes = [cnae_options[label] for label in selected_niche_labels]
+    synced_code = st.session_state.get("search_cnae_code_synced", "")
+    current_code = st.session_state.get("search_cnae_code", "")
+    if len(selected_codes) == 1:
+        code = selected_codes[0]
+        if current_code in ("", synced_code, code):
+            st.session_state["search_cnae_code"] = code
+            st.session_state["search_cnae_code_synced"] = code
+
+        label = selected_niche_labels[0]
+        description = label.split("—", 1)[1].strip() if "—" in label else label
+        synced_desc = st.session_state.get("search_cnae_desc_synced", "")
+        current_desc = st.session_state.get("search_cnae_desc", "")
+        if current_desc in ("", synced_desc, description):
+            st.session_state["search_cnae_desc"] = description
+            st.session_state["search_cnae_desc_synced"] = description
+
     with st.expander("Filtros de pesquisa", expanded=True):
         f1, f2, f3, f4 = st.columns(4)
         with f1:
-            cnae = st.text_input("CNAE (codigo)", placeholder="Ex: 2512800")
-            cnae_desc = st.text_input("Descricao do CNAE", placeholder="Ex: esquadrias de metal")
-            cnae_sec = st.checkbox("Incluir CNAEs secundarios", value=True)
+            cnae = st.text_input("CNAE (codigo)", placeholder="Ex: 2512800", key="search_cnae_code")
+            cnae_desc = st.text_input("Descricao do CNAE", placeholder="Ex: esquadrias de metal", key="search_cnae_desc")
+            if niche_active:
+                cnae_sec = False
+            else:
+                cnae_sec = st.checkbox("Incluir CNAEs secundarios", value=True)
         with f2:
             ufs = ["Todos"] + cached_ufs()
             uf = st.selectbox("Estado (UF)", ufs)
@@ -428,6 +464,8 @@ def page_pesquisar():
         st.session_state["search_order"] = ordem
         st.session_state["search_order_dir"] = ordem_dir
         st.session_state["selected_cnpjs"] = set()
+        st.session_state["search_select_version"] = st.session_state.get("search_select_version", 0) + 1
+        st.rerun()
 
     if not st.session_state.get("last_filters"):
         st.info("Use os filtros e clique em 'Buscar empresas'.")
@@ -439,13 +477,34 @@ def page_pesquisar():
     ordem = st.session_state.get("search_order", "razao_social")
     ordem_dir = st.session_state.get("search_order_dir", "asc")
 
-    total = cached_search_count(filters)
+    with st.spinner("Buscando empresas..."):
+        rows = cached_search(filters, page=page, page_size=page_size, order_by=ordem, order_dir=ordem_dir)
+        if page == 1 and len(rows) < page_size:
+            total = len(rows)
+        else:
+            total = cached_search_count(filters)
     max_page = max(1, (total + page_size - 1) // page_size)
-    page = min(page, max_page)
+    if page > max_page:
+        page = max_page
+        st.session_state["search_page"] = page
+        with st.spinner("Buscando empresas..."):
+            rows = cached_search(filters, page=page, page_size=page_size, order_by=ordem, order_dir=ordem_dir)
+
     if total >= COUNT_CAP:
         st.markdown(f"**{total:,}+** empresas encontradas (contagem limitada para performance).".replace(",", "."))
     else:
         st.markdown(f"**{total:,}** empresas encontradas.".replace(",", "."))
+
+    if total > 0:
+        if total >= COUNT_CAP:
+            label = f"Selecionar até {COUNT_CAP:,} empresas (contagem limitada)".replace(",", ".")
+        else:
+            label = f"Selecionar todas as {total:,} empresas encontradas".replace(",", ".")
+        if st.button(label, type="primary", width="stretch"):
+            all_cnpjs = _search_cnpjs(filters, limit=COUNT_CAP)
+            st.session_state["selected_cnpjs"] = set(all_cnpjs)
+            st.session_state["search_select_version"] = st.session_state.get("search_select_version", 0) + 1
+            st.rerun()
 
     p1, p2, p3, _ = st.columns([1, 1, 1, 3])
     with p1:
@@ -459,12 +518,14 @@ def page_pesquisar():
             st.session_state["search_page"] = min(max_page, page + 1)
             st.rerun()
 
-    rows = cached_search(filters, page=page, page_size=page_size, order_by=ordem, order_dir=ordem_dir)
     if not rows:
         st.warning("Nenhuma empresa encontrada com os filtros informados.")
         return
 
     df = pd.DataFrame(rows)
+    if "search_select_version" not in st.session_state:
+        st.session_state["search_select_version"] = 0
+    select_version = st.session_state["search_select_version"]
     selected_set = set(st.session_state.get("selected_cnpjs", set()))
     df["Selecionar"] = df["cnpj"].isin(selected_set)
     df["Nome fantasia"] = df["nome_fantasia"].fillna("").replace("", pd.NA).fillna(df["razao_social"])
@@ -495,7 +556,7 @@ def page_pesquisar():
             "E-mail": st.column_config.TextColumn("E-mail", width="medium"),
         },
         disabled=[c for c in editor_df.columns if c != "Selecionar"],
-        key=f"search_editor_{page}_{page_size}",
+        key=f"search_editor_{page}_{page_size}_{select_version}",
     )
 
     for i, row in edited.iterrows():
@@ -513,6 +574,7 @@ def page_pesquisar():
             for c in df["cnpj"].tolist():
                 selected_set.add(c)
             st.session_state["selected_cnpjs"] = selected_set
+            st.session_state["search_select_version"] = select_version + 1
             st.rerun()
     with a2:
         if st.button("Adicionar selecionadas ao CRM", type="primary", disabled=len(selected_set) == 0):
