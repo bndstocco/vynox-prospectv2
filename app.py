@@ -278,6 +278,19 @@ def page_dashboard():
     c[2].metric("Perdidos", f"{lead_stats.get('perdidos', 0):,}".replace(",", "."))
     c[3].metric("Nao contatar", f"{lead_stats.get('nao_contatar', 0):,}".replace(",", "."))
 
+    st.subheader("Contatos realizados")
+    conn = get_connection()
+    today = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado' AND date(created_at)=date('now','localtime')").fetchone()[0]
+    week = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado' AND date(created_at)>=date('now','localtime','-6 days')").fetchone()[0]
+    month = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado' AND strftime('%Y-%m', created_at)=strftime('%Y-%m','now','localtime')").fetchone()[0]
+    total = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado'").fetchone()[0]
+    conn.close()
+    c = st.columns(4)
+    c[0].metric("Hoje", f"{today:,}".replace(",", "."))
+    c[1].metric("Semana", f"{week:,}".replace(",", "."))
+    c[2].metric("Mes", f"{month:,}".replace(",", "."))
+    c[3].metric("Total", f"{total:,}".replace(",", "."))
+
     st.markdown("---")
     left, right = st.columns([1.2, 1])
     with left:
