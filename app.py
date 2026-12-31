@@ -53,6 +53,7 @@ from crm import (
     add_interacao,
     get_interacoes,
     get_lead_stats,
+    count_leads_by_contact,
     create_list,
     rename_list,
     delete_list,
@@ -64,6 +65,8 @@ from crm import (
 from messages import DEFAULT_TEMPLATE, render_message, get_default_template, save_template
 from whatsapp import normalize_phone_full, normalize_phone_br, get_lead_phone, record_contact, open_whatsapp
 from utils import format_cnpj, format_phone, format_currency_br, format_date_br
+
+
 
 st.set_page_config(page_title="Vynox Leads", page_icon="🎯", layout="wide", initial_sidebar_state="expanded")
 
@@ -252,80 +255,86 @@ def empresa_display_name(row: dict) -> str:
 
 def page_dashboard():
     st.title("Dashboard")
-    st.caption("Visao geral da prospeccao Vynox.")
+    st.caption("Visão geral da prospecção.")
 
     stats = cached_sidebar_summary()
     lead_stats = cached_lead_stats()
+    by = lead_stats.get("status_counts", {})
 
-    c = st.columns(4)
-    company_count = stats.get("empresas")
-    if company_count is None:
-        company_count = cached_empresa_count()
-    c[0].metric("Empresas importadas", f"{company_count:,}".replace(",", ".") if company_count is not None else "—")
-    c[1].metric("Leads no CRM", f"{lead_stats.get('total_leads', 0):,}".replace(",", "."))
-    c[2].metric("Contatados", f"{lead_stats.get('contatados', 0):,}".replace(",", "."))
-    c[3].metric("Interessados", f"{lead_stats.get('interessados', 0):,}".replace(",", "."))
+    pipeline = [
+        ("Selecionado", by.get("Selecionado", 0) + by.get("Novo", 0), "#6f63d8"),
+        ("Contatado", by.get("Contatado", 0), "#2f8f67"),
+        ("Negociação", by.get("Negociação", 0), "#c7772f"),
+        ("Cliente fechado", by.get("Cliente fechado", 0), "#2a9a67"),
+    ]
 
-    c = st.columns(4)
-    c[0].metric("Selecionados/Novos", f"{lead_stats.get('selecionados', 0):,}".replace(",", "."))
-    c[1].metric("Contatados", f"{lead_stats.get('contatados', 0):,}".replace(",", "."))
-    c[2].metric("Respostas", f"{lead_stats.get('respondeu', 0):,}".replace(",", "."))
-    c[3].metric("Interessados", f"{lead_stats.get('interessados', 0):,}".replace(",", "."))
+    st.markdown("#### Pipeline")
+    cols = st.columns(4)
+    for col, (label, value, color) in zip(cols, pipeline):
+        with col:
+            st.markdown(
+                "<div style='background:#1A1D27;border:1px solid #2A2F3A;border-radius:14px;padding:18px 18px 16px 18px;'>"
+                "<div style='display:flex;align-items:center;gap:8px;margin-bottom:10px;'>"
+                f"<span style='width:9px;height:9px;border-radius:999px;background:{color};display:inline-block;flex:0 0 9px;'></span>"
+                f"<span style='color:#A0A6B5;font-size:0.82rem;font-weight:600;'>{label}</span>"
+                "</div>"
+                f"<div style='color:#F3F4F6;font-size:2rem;font-weight:800;line-height:1;'>{value:,}".replace(",", ".") + "</div>"
+                "</div>",
+                unsafe_allow_html=True,
+            )
 
-    c = st.columns(4)
-    c[0].metric("Negociacao", f"{lead_stats.get('negociacao', 0):,}".replace(",", "."))
-    c[1].metric("Clientes fechados", f"{lead_stats.get('fechados', 0):,}".replace(",", "."))
-    c[2].metric("Perdidos", f"{lead_stats.get('perdidos', 0):,}".replace(",", "."))
-    c[3].metric("Nao contatar", f"{lead_stats.get('nao_contatar', 0):,}".replace(",", "."))
-
-    st.subheader("Contatos realizados")
+    st.markdown("#### Contatos realizados")
     conn = get_connection()
     today = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado' AND date(created_at)=date('now','localtime')").fetchone()[0]
     week = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado' AND date(created_at)>=date('now','localtime','-6 days')").fetchone()[0]
     month = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado' AND strftime('%Y-%m', created_at)=strftime('%Y-%m','now','localtime')").fetchone()[0]
     total = conn.execute("SELECT COUNT(*) FROM interacoes WHERE tipo='whatsapp_enviado'").fetchone()[0]
     conn.close()
-    c = st.columns(4)
-    c[0].metric("Hoje", f"{today:,}".replace(",", "."))
-    c[1].metric("Semana", f"{week:,}".replace(",", "."))
-    c[2].metric("Mes", f"{month:,}".replace(",", "."))
-    c[3].metric("Total", f"{total:,}".replace(",", "."))
 
-    st.markdown("---")
-    left, right = st.columns([1.2, 1])
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Hoje", f"{today:,}".replace(",", "."))
+    k2.metric("Semana", f"{week:,}".replace(",", "."))
+    k3.metric("Mês", f"{month:,}".replace(",", "."))
+    k4.metric("Total", f"{total:,}".replace(",", "."))
+
+    st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
+    left, right = st.columns([1.7, 1], vertical_alignment="top")
     with left:
-        st.subheader("Funil de prospeccao")
-        by = lead_stats.get("status_counts", {})
-        order = ["Novo", "Selecionado", "Contatado", "Respondeu", "Interessado", "Negociação", "Cliente fechado", "Perdido"]
-        data = pd.DataFrame({"Status": order, "Quantidade": [by.get(s, 0) for s in order]}).set_index("Status")
-        st.bar_chart(data, height=320)
+        st.markdown("#### Funil")
+        data = pd.DataFrame(
+            {"Status": [p[0] for p in pipeline], "Leads": [p[1] for p in pipeline]}
+        ).set_index("Status")
+        st.bar_chart(data, height=280)
 
     with right:
-        st.subheader("Base Receita Federal")
-        comp = stats.get("competencia") or "Nao importada"
+        st.markdown("#### Base Receita Federal")
+        comp = stats.get("competencia") or "Não importada"
         last = stats.get("last_import") or "-"
+        company_count = stats.get("empresas")
+        if company_count is None:
+            company_count = cached_empresa_count()
+        empresas_label = f"{company_count:,}".replace(",", ".") if company_count is not None else "—"
         st.markdown(
-            f"<div class='vynox-card'><div><span class='small-muted'>Competencia importada</span><br><strong>{comp}</strong></div>"
-            f"<div style='margin-top:8px;'><span class='small-muted'>Ultima importacao</span><br><strong>{last}</strong></div>"
-            f"<div style='margin-top:8px;'><span class='small-muted'>Banco local</span><br><strong>{DB_PATH}</strong></div></div>",
+            "<div style='background:#1A1D27;border:1px solid #2A2F3A;border-radius:14px;padding:20px 20px 16px 20px;'>"
+            "<div style='margin-bottom:16px;'>"
+            "<div class='small-muted'>Competência</div>"
+            f"<div style='color:#F3F4F6;font-size:1.1rem;font-weight:700;margin-top:4px;'>{comp}</div>"
+            "</div>"
+            "<div style='margin-bottom:16px;'>"
+            "<div class='small-muted'>Última importação</div>"
+            f"<div style='color:#E7EAF0;font-size:0.95rem;font-weight:600;margin-top:4px;'>{last}</div>"
+            "</div>"
+            "<div style='margin-bottom:16px;'>"
+            "<div class='small-muted'>Empresas na base</div>"
+            f"<div style='color:#E7EAF0;font-size:0.95rem;font-weight:600;margin-top:4px;'>{empresas_label}</div>"
+            "</div>"
+            "<div>"
+            "<div class='small-muted'>Banco local</div>"
+            f"<div style='color:#AEB7C6;font-size:0.78rem;margin-top:4px;word-break:break-all;line-height:1.45;'>{DB_PATH}</div>"
+            "</div>"
+            "</div>",
             unsafe_allow_html=True,
         )
-        st.subheader("Atividades recentes")
-        conn = get_connection()
-        rows = conn.execute(
-            """SELECT i.created_at, i.tipo, i.descricao, COALESCE(e.nome_fantasia, e.razao_social, i.lead_cnpj) as empresa
-               FROM interacoes i LEFT JOIN empresas e ON e.cnpj = i.lead_cnpj
-               ORDER BY i.created_at DESC, i.id DESC LIMIT 12"""
-        ).fetchall()
-        conn.close()
-        if not rows:
-            st.info("Nenhuma atividade registrada ainda.")
-        for r in rows:
-            st.markdown(
-                f"<div class='vynox-card' style='padding:10px 12px;'><div class='small-muted'>{r['created_at']} - {r['tipo']}</div>"
-                f"<div><strong>{r['empresa']}</strong></div><div style='font-size:0.85rem;color:#D1D5DB;'>{r['descricao']}</div></div>",
-                unsafe_allow_html=True,
-            )
 
 
 def _search_cnpjs(filters: dict, limit: int = COUNT_CAP) -> list[str]:
@@ -678,10 +687,20 @@ def _render_lead_actions(lead: dict, key_prefix: str = ""):
     if st.session_state.get(template_state_key) != template_signature:
         st.session_state[message_key] = msg_default
         st.session_state[template_state_key] = template_signature
-    msg = st.text_area("Mensagem personalizada", height=260, key=message_key)
 
-    phone = _lead_whatsapp_phone(lead) or get_lead_phone(lead)
-    phone_input = st.text_input("Telefone/WhatsApp (com DDD)", value=phone, key=f"{key_prefix}phone_{cnpj}")
+    msg = st.text_area("Mensagem personalizada", height=220, key=message_key)
+
+    p1, p2 = st.columns([1.2, 1], vertical_alignment="bottom")
+    with p1:
+        phone = _lead_whatsapp_phone(lead) or get_lead_phone(lead)
+        phone_input = st.text_input("Telefone/WhatsApp (com DDD)", value=phone, key=f"{key_prefix}phone_{cnpj}")
+    with p2:
+        st.caption("Template ativo")
+        st.markdown(
+            f"<div style='padding:10px 12px;border:1px solid #2A2F3A;border-radius:10px;background:#151821;color:#D7DDE7;font-size:0.85rem;font-weight:600;min-height:40px;display:flex;align-items:center;'>{tpl.get('nome') or 'Padrão'}</div>",
+            unsafe_allow_html=True,
+        )
+
     phone_norm = normalize_phone_full(phone_input)
     lead_messages = get_lead_messages(cnpj, limit=100)
     pending_for_lead = [item for item in lead_messages if item["status"] == "Pendente"]
@@ -690,27 +709,30 @@ def _render_lead_actions(lead: dict, key_prefix: str = ""):
         and normalize_phone_full(item.get("telefone") or "") == phone_norm
         for item in lead_messages
     )
-    can_open_whatsapp = bool(phone_norm) and lead.get("status") != "N\u00e3o contatar" and not pending_for_lead and not number_invalid
+    can_open_whatsapp = bool(phone_norm) and lead.get("status") != "Não contatar" and not pending_for_lead and not number_invalid
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4 = st.columns(4, vertical_alignment="bottom")
     with c1:
         safe_msg = json.dumps(msg).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
         copy_html = (
-            "<button id='copy_message' style=\"width:100%;padding:0.6rem 1rem;border-radius:8px;"
-            "border:1px solid #3A3F4B;background:#7C5CFC;color:white;font-weight:600;cursor:pointer;\">"
+            "<html><head><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;}</style></head>"
+            "<body>"
+            "<button id='copy_message' style=\"display:block;width:100%;height:40px;margin:0;padding:0 1rem;"
+            "border-radius:8px;border:1px solid #5B4BC4;background:#6F63D8;color:white;font-weight:600;"
+            "cursor:pointer;font-size:0.875rem;line-height:40px;font-family:Source Sans Pro,sans-serif;box-sizing:border-box;\">"
             "Copiar mensagem</button><script>"
             f"const message = {safe_msg};"
             "const button = document.getElementById('copy_message');"
             "button.addEventListener('click',()=>{navigator.clipboard.writeText(message);"
             "button.innerText='Copiado!';setTimeout(()=>button.innerText='Copiar mensagem',1500);});"
-            "</script>"
+            "</script></body></html>"
         )
-        st.iframe(copy_html, height=50, width="stretch")
+        st.iframe(copy_html, height=44)
     with c2:
-        if st.button("Abrir WhatsApp Desktop", disabled=not can_open_whatsapp, width="stretch", key=f"{key_prefix}wa_desktop_{cnpj}"):
+        if st.button("WhatsApp Desktop", disabled=not can_open_whatsapp, width="stretch", key=f"{key_prefix}wa_desktop_{cnpj}"):
             _open_whatsapp_for_lead(lead, phone_norm, msg, mode="desktop")
     with c3:
-        if st.button("Abrir WhatsApp Web", disabled=not can_open_whatsapp, width="stretch", key=f"{key_prefix}wa_web_{cnpj}"):
+        if st.button("WhatsApp Web", disabled=not can_open_whatsapp, width="stretch", key=f"{key_prefix}wa_web_{cnpj}"):
             _open_whatsapp_for_lead(lead, phone_norm, msg, mode="web")
     with c4:
         if st.button("Registrar contato", key=f"{key_prefix}contacted_{cnpj}", width="stretch", disabled=lead.get("status") == "Não contatar"):
@@ -723,56 +745,13 @@ def _render_lead_actions(lead: dict, key_prefix: str = ""):
                 st.rerun()
 
     if pending_for_lead:
-        st.info("H\u00e1 uma mensagem aberta aguardando confirma\u00e7\u00e3o de envio no in\u00edcio do CRM.")
+        st.info("Há uma mensagem aberta aguardando confirmação de envio no início do CRM.")
     elif number_invalid:
-        st.warning("Este n\u00famero foi marcado como inexistente no WhatsApp. Informe outro telefone para continuar.")
+        st.warning("Este número foi marcado como inexistente no WhatsApp. Informe outro telefone para continuar.")
+    elif not phone_norm:
+        st.warning("Informe um telefone válido para gerar o link do WhatsApp.")
     else:
-        st.caption("Depois de enviar a mensagem no WhatsApp, confirme o envio no in\u00edcio do CRM para salv\u00e1-la no hist\u00f3rico.")
-
-    if not phone_norm:
-        st.warning("Informe um telefone valido para gerar o link do WhatsApp.")
-
-    st.markdown("**Acoes rapidas**")
-    a1, a2, a3, a4 = st.columns(4)
-    with a1:
-        current_status = lead.get("status") if lead.get("status") in LEAD_STATUSES else "Novo"
-        novo_status = st.selectbox("Alterar status", LEAD_STATUSES, index=LEAD_STATUSES.index(current_status), key=f"{key_prefix}status_{cnpj}")
-        if st.button("Salvar status", key=f"{key_prefix}savestatus_{cnpj}"):
-            update_lead_status(cnpj, novo_status)
-            clear_caches()
-            st.success("Status atualizado.")
-            st.rerun()
-    with a2:
-        wa_conf = st.checkbox("WhatsApp confirmado", value=bool(lead.get("whatsapp_confirmado")), key=f"{key_prefix}waconf_{cnpj}")
-        wa_num = st.text_input("Numero WhatsApp confirmado", value=lead.get("whatsapp_numero") or phone_input, key=f"{key_prefix}wanum_{cnpj}")
-        if st.button("Salvar WhatsApp", key=f"{key_prefix}savewa_{cnpj}"):
-            numero_normalizado = normalize_phone_full(wa_num)
-            if wa_conf and not numero_normalizado:
-                st.error("Informe um telefone válido com DDD para confirmar o WhatsApp.")
-            else:
-                from whatsapp import mark_whatsapp
-                mark_whatsapp(cnpj, numero_normalizado, confirmado=wa_conf, origem="manual")
-                update_lead(cnpj, whatsapp_confirmado=1 if wa_conf else 0, whatsapp_numero=numero_normalizado)
-                clear_caches()
-                st.success("WhatsApp atualizado.")
-                st.rerun()
-    with a3:
-        site_options = ["Nao verificado", "Possui site", "Nao possui site"]
-        site_idx = site_options.index(site_status) if site_status in site_options else 0
-        site_status_new = st.selectbox("Status do site", site_options, index=site_idx, key=f"{key_prefix}sitestatus_{cnpj}")
-        site_url = st.text_input("URL do site", value=lead.get("site_url") or "", key=f"{key_prefix}siteurl_{cnpj}")
-        if st.button("Salvar site", key=f"{key_prefix}savesite_{cnpj}"):
-            update_lead(cnpj, site_status=site_status_new, site_url=site_url.strip(), site_verificado_em=now_iso() if site_status_new != "Nao verificado" else "")
-            add_interacao(cnpj, "site", f"Site atualizado: {site_status_new} {site_url.strip()}".strip())
-            clear_caches()
-            st.success("Site atualizado.")
-            st.rerun()
-    with a4:
-        if st.button("Marcar como Nao contatar", key=f"{key_prefix}nocontact_{cnpj}"):
-            update_lead_status(cnpj, "Não contatar", "Marcado manualmente como não contatar.")
-            clear_caches()
-            st.success("Lead marcado como Nao contatar.")
-            st.rerun()
+        st.caption("Depois de enviar no WhatsApp, confirme o envio no início do CRM para salvar no histórico.")
 
 
 def page_crm():
@@ -810,13 +789,12 @@ def page_crm():
                         clear_caches()
                         st.rerun()
                 with p3:
-                    if st.button("N\u00famero inexistente no WhatsApp", key=f"invalid_lead_message_{pending['id']}", width="stretch"):
+                    if st.button("Número inexistente no WhatsApp", key=f"invalid_lead_message_{pending['id']}", width="stretch"):
                         if mark_lead_message_number_invalid(pending["id"]):
                             st.session_state["crm_just_invalid_notice"] = (
-                                f"O n\u00famero {pending['telefone']} foi marcado como inexistente. "
-                                "A mensagem n\u00e3o foi registrada como enviada."
+                                f"Número {pending['telefone']} marcado como inexistente. Lead movido para Não contatar e removido do contato rápido."
                             )
-                            st.session_state["crm_contact"] = "N\u00e3o contatados"
+                            st.session_state["crm_contact"] = "Não contatados"
                             st.session_state["crm_table_page"] = 0
                         clear_caches()
                         st.rerun()
@@ -828,26 +806,27 @@ def page_crm():
     tab_tabela, tab_kanban, tab_detalhe = st.tabs(["Leads", "Kanban", "Detalhe do lead"])
 
     with tab_tabela:
-        f1, f2, f3, f4 = st.columns(4)
+        f1, f2, f3, f4 = st.columns([1.1, 1.5, 0.7, 1.1])
         with f1:
-            status_f = st.selectbox("Status", ["Todos"] + LEAD_STATUSES, index=0)
+            status_options = ["Todos", "Selecionado", "Contatado", "Respondeu", "Interessado", "Negociação", "Cliente fechado", "Perdido", "Não contatar"]
+            status_f = st.selectbox("Status", status_options, index=0, key="crm_status_filter")
         with f2:
             q = st.text_input("Buscar (nome/CNPJ)")
         with f3:
             uf = st.selectbox("UF", ["Todos"] + cached_ufs(), key="crm_uf")
         with f4:
-            cnae = st.text_input("CNAE/segmento")
-        f5, f6, f7, f8 = st.columns(4)
-        with f5:
             municipio = st.text_input("Cidade")
+        f5, f6, f7, _ = st.columns([1.5, 1.0, 1.0, 1.0])
+        with f5:
+            cnae = st.text_input("CNAE/segmento")
         with f6:
             site_status = st.selectbox("Site", ["Todos", "Nao verificado", "Possui site", "Nao possui site"], key="crm_site")
         with f7:
-            somente_whatsapp = st.checkbox("Somente WhatsApp confirmado", key="crm_wa")
-        with f8:
-            contato = st.selectbox("Contato", ["Não contatados", "Já contatados", "Todos"], index=0, key="crm_contact")
+            somente_whatsapp = st.checkbox("Só WhatsApp confirmado", key="crm_wa")
 
-        filters = {"status": status_f, "q": q, "uf": uf, "municipio": municipio, "cnae": cnae, "site_status": site_status, "somente_whatsapp": somente_whatsapp, "contato": contato}
+        filters = {"status": status_f, "q": q, "uf": uf, "municipio": municipio, "cnae": cnae, "site_status": site_status, "somente_whatsapp": somente_whatsapp, "contato": "Todos"}
+        contact_counts = count_leads_by_contact()
+        st.caption(f"No CRM: {contact_counts['total']} leads · {contact_counts['contatados']} já contatados · {contact_counts['nao_contatados']} não contatados")
         rows_per_page = 25
         filter_signature = tuple((key, str(value)) for key, value in filters.items())
         if st.session_state.get("crm_table_filter_signature") != filter_signature:
@@ -873,61 +852,131 @@ def page_crm():
         else:
             pending_cnpjs = {item["lead_cnpj"] for item in pending_messages}
             st.subheader("Contato rápido")
+            st.caption("Abra o WhatsApp e atualize o status sem sair do card.")
             for lead in leads:
+                if (lead.get("status") or "") == "Não contatar":
+                    continue
                 cnpj = lead["cnpj"]
                 name = empresa_display_name(lead)
                 phone = _lead_whatsapp_phone(lead)
                 has_pending = cnpj in pending_cnpjs
                 number_invalid = is_lead_phone_marked_invalid(cnpj, phone)
-                can_open = bool(phone) and lead.get("status") != "N\u00e3o contatar" and not has_pending and not number_invalid
+                can_open = bool(phone) and lead.get("status") != "Não contatar" and not has_pending and not number_invalid
                 empresa_ctx = dict(lead)
                 empresa_ctx["segmento"] = lead.get("cnae_principal_desc") or "seu segmento"
                 personalized_message = render_message(quick_template_text, empresa_ctx, telefone=phone)
+                current_status = lead.get("status") if lead.get("status") in LEAD_STATUSES else "Selecionado"
+                status_options = [s for s in LEAD_STATUSES if s != "Novo"]
+                status_idx = status_options.index(current_status) if current_status in status_options else 0
+                location = " / ".join(x for x in (lead.get("municipio_nome"), lead.get("uf")) if x) or "-"
+                segment = (lead.get("cnae_principal_desc") or "Segmento não informado")
                 with st.container(border=True):
-                    lead_info, desktop_col, web_col = st.columns([5, 1.5, 1.5])
-                    with lead_info:
-                        st.markdown(f"**{name}**")
-                        details = [format_cnpj(cnpj), lead.get("status") or "Novo"]
-                        if lead.get("cnae_principal_desc"):
-                            details.append(lead["cnae_principal_desc"])
-                        if lead.get("municipio_nome") or lead.get("uf"):
-                            details.append(" / ".join(x for x in (lead.get("municipio_nome"), lead.get("uf")) if x))
-                        st.caption(" · ".join(details))
-                        st.caption(f"WhatsApp: {phone or 'telefone não cadastrado'}")
-                        if has_pending:
-                            st.info("Mensagem aberta; aguardando confirma\u00e7\u00e3o de envio acima.")
-                        elif number_invalid:
-                            st.warning("N\u00famero marcado como inexistente no WhatsApp.")
-                    with desktop_col:
-                        if st.button("WhatsApp Desktop", key=f"crm_row_desktop_{cnpj}", disabled=not can_open, width="stretch"):
+                    head_left, head_right = st.columns([2.8, 1.6], vertical_alignment="top")
+                    with head_left:
+                        st.markdown(
+                            f"<div style='font-size:1.02rem;font-weight:700;color:#f3f5f8;line-height:1.25;'>{name}</div>"
+                            f"<div style='color:#9aa6b5;font-size:0.8rem;margin-top:3px;'>{format_cnpj(cnpj)} · {segment} · {location}</div>"
+                            f"<div style='margin-top:12px;margin-bottom:2px;color:#c8d2df;font-size:0.86rem;'><span style='color:#8f9aaa;'>WhatsApp:</span> <strong style='color:#eef3f8;'>{phone or 'não cadastrado'}</strong></div>",
+                            unsafe_allow_html=True,
+                        )
+                    with head_right:
+                        status_badge = (
+                            "<span style='display:inline-block;background:#1f2635;border:1px solid #364055;"
+                            "color:#dce5f2;padding:5px 10px;border-radius:999px;font-size:12px;font-weight:700;"
+                            f"white-space:nowrap;'>{current_status}</span>"
+                        )
+                        note_badge = ""
+                        if number_invalid:
+                            note_badge = (
+                                "<span style='display:inline-block;margin-top:6px;background:#3a2a18;border:1px solid #7a4b1f;"
+                                "color:#ffcc80;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:600;'>"
+                                "Número inexistente no WhatsApp</span>"
+                            )
+                        elif has_pending:
+                            note_badge = (
+                                "<span style='display:inline-block;margin-top:6px;background:#1a2f3a;border:1px solid #2f5f7a;"
+                                "color:#9fd7ff;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:600;'>"
+                                "Aguardando confirmação</span>"
+                            )
+                        st.markdown(
+                            f"<div style='text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:2px;'>{status_badge}{note_badge}</div>",
+                            unsafe_allow_html=True,
+                        )
+
+                    a1, a2, a3, a4 = st.columns([1.1, 1.1, 1.9, 0.8], vertical_alignment="bottom")
+                    with a1:
+                        if st.button("Desktop", key=f"crm_row_desktop_{cnpj}", disabled=not can_open, use_container_width=True, help="Abrir no WhatsApp Desktop"):
                             _open_whatsapp_for_lead(lead, phone, personalized_message, mode="desktop")
-                    with web_col:
-                        if st.button("WhatsApp Web", key=f"crm_row_web_{cnpj}", disabled=not can_open, width="stretch"):
+                    with a2:
+                        if st.button("Web", key=f"crm_row_web_{cnpj}", disabled=not can_open, use_container_width=True, help="Abrir no WhatsApp Web"):
                             _open_whatsapp_for_lead(lead, phone, personalized_message, mode="web")
+                    with a3:
+                        novo_status = st.selectbox(
+                            "Status",
+                            status_options,
+                            index=status_idx,
+                            key=f"crm_row_status_{cnpj}",
+                            label_visibility="collapsed",
+                        )
+                    with a4:
+                        if st.button("Salvar", key=f"crm_row_save_status_{cnpj}", use_container_width=True):
+                            update_lead_status(cnpj, novo_status)
+                            clear_caches()
+                            st.rerun()
 
     with tab_kanban:
-        all_leads = list_leads({}, limit=1000)
-        cols = st.columns(3)
-        groups = [["Novo", "Selecionado", "Contatado"], ["Respondeu", "Interessado", "Negociação"], ["Cliente fechado", "Perdido", "Não contatar"]]
-        for col, statuses in zip(cols, groups):
-            with col:
-                for status in statuses:
-                    items = [l for l in all_leads if l.get("status") == status]
-                    st.markdown(f"**{status}** ({len(items)})")
-                    st.markdown('<div class="kanban-col">', unsafe_allow_html=True)
-                    for l in items[:30]:
+        all_leads = list_leads({}, limit=2000)
+        st.caption("Use o seletor no card para mover o lead entre etapas.")
+        status_options = [s for s in LEAD_STATUSES if s != "Novo"]
+        groups = [
+            ("Selecionado", "#6f63d8"),
+            ("Contatado", "#2f8f67"),
+            ("Negociação", "#c7772f"),
+            ("Cliente fechado", "#2a9a67"),
+        ]
+        cols = st.columns(4)
+        for col, (status, color) in zip(cols, groups):
+                with col:
+                    items = [l for l in all_leads if (l.get("status") if l.get("status") in LEAD_STATUSES else "Selecionado") == status]
+                    st.markdown(
+                        f"<div style='background:#151a24;border:1px solid #2a3242;border-radius:14px;padding:12px 12px 8px 12px;margin-bottom:8px;'>"
+                        f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;'>"
+                        f"<div style='font-weight:700;color:#eef2f7;font-size:14px;'><span style='display:inline-block;width:9px;height:9px;border-radius:999px;background:{color};margin-right:8px;'></span>{status}</div>"
+                        f"<div style='background:#0f1420;border:1px solid #344055;color:#dbe4f3;border-radius:999px;padding:2px 8px;font-size:12px;font-weight:700;'>{len(items)}</div>"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+                    if not items:
+                        st.markdown("<div style='color:#8b96a8;font-size:12px;padding:14px 8px;border:1px dashed #344055;border-radius:10px;text-align:center;margin-bottom:8px;'>Nenhum lead</div>", unsafe_allow_html=True)
+                    for l in items[:40]:
                         nome = empresa_display_name(l)
-                        cidade = l.get("municipio_nome") or "-"
-                        ufv = l.get("uf") or ""
-                        card = "<div class='kanban-card'><div class='kanban-title'>" + str(nome) + "</div><div class='kanban-sub'>" + str(cidade) + "/" + str(ufv) + " - " + format_cnpj(l.get('cnpj','')) + "</div></div>"
-                        st.markdown(card, unsafe_allow_html=True)
-                        if st.button("Abrir", key=f"kanban_open_{status}_{l['cnpj']}"):
-                            st.session_state["crm_selected_cnpj"] = l["cnpj"]
-                            st.rerun()
-                    if len(items) > 30:
-                        st.caption(f"+ {len(items)-30} outros...")
+                        cidade = (l.get("municipio_nome") or "-")
+                        ufv = (l.get("uf") or "")
+                        loc = f"{cidade}/{ufv}" if ufv else cidade
+                        cnpj = l["cnpj"]
+                        st.markdown(
+                            "<div style='background:#1b2230;border:1px solid #313a4d;border-radius:12px;padding:10px 10px 8px 10px;margin-bottom:8px;'>"
+                            f"<div style='font-weight:700;color:#f3f6fb;font-size:13px;line-height:1.35;margin-bottom:6px;'>{nome}</div>"
+                            f"<div style='color:#9aa8bc;font-size:11px;margin-bottom:4px;'>{loc}</div>"
+                            f"<div style='color:#8ea0b8;font-size:10px;margin-bottom:8px;'>{format_cnpj(cnpj)}</div>"
+                            "</div>",
+                            unsafe_allow_html=True,
+                        )
+                        b1, b2 = st.columns([1, 1])
+                        with b1:
+                            if st.button("Abrir", key=f"kb_open_{status}_{cnpj}", use_container_width=True):
+                                st.session_state["crm_selected_cnpj"] = cnpj
+                                st.rerun()
+                        with b2:
+                            move_to = st.selectbox("Mover", status_options, index=status_options.index(status) if status in status_options else 0, key=f"kb_move_{status}_{cnpj}", label_visibility="collapsed")
+                        if move_to != status:
+                            if st.button("Mover", key=f"kb_movebtn_{status}_{cnpj}", use_container_width=True):
+                                update_lead_status(cnpj, move_to, "Movido no kanban.")
+                                clear_caches()
+                                st.rerun()
+                    if len(items) > 40:
+                        st.caption(f"+ {len(items)-40} outros")
                     st.markdown("</div>", unsafe_allow_html=True)
-                    st.write("")
 
     with tab_detalhe:
         all_leads = list_leads({}, limit=2000)
@@ -952,90 +1001,126 @@ def page_crm():
             st.error("Lead nao encontrado.")
             return
 
-        top1, top2 = st.columns([2, 1])
-        with top1:
-            st.subheader(empresa_display_name(lead))
-            st.write(f"**Razao social:** {lead.get('razao_social') or '-'}")
-            st.write(f"**CNPJ:** {format_cnpj(lead.get('cnpj'))}")
-            st.write(f"**CNAE:** {lead.get('cnae_principal') or '-'} - {lead.get('cnae_principal_desc') or '-'}")
-            st.write(f"**Local:** {lead.get('municipio_nome') or '-'} / {lead.get('uf') or '-'}")
-            st.write(f"**Abertura:** {format_date_br(lead.get('data_abertura'))} | **Capital:** {format_currency_br(lead.get('capital_social'))} | **Situacao:** {lead.get('situacao_cadastral') or '-'}")
-        with top2:
-            st.markdown(f"**Status atual:** {lead.get('status')}")
-            st.markdown(f"**Site:** {lead.get('site_status') or 'Nao verificado'}")
-            if lead.get("site_url"):
-                st.write(lead.get("site_url"))
-            st.markdown(f"**WhatsApp confirmado:** {'Sim' if lead.get('whatsapp_confirmado') else 'Nao'}")
-            st.write(f"**E-mail:** {lead.get('email') or '-'}")
-            tel1 = format_phone(lead.get("ddd1", ""), lead.get("telefone1", ""))
-            tel2 = format_phone(lead.get("ddd2", ""), lead.get("telefone2", ""))
-            st.write(f"**Telefone 1:** {tel1 or '-'}  |  **Telefone 2:** {tel2 or '-'}")
+        status = lead.get("status") or "Sem status"
+        location = " / ".join(x for x in (lead.get("municipio_nome"), lead.get("uf")) if x) or "-"
+        cnae = f"{lead.get('cnae_principal') or '-'} - {lead.get('cnae_principal_desc') or '-'}"
+        phone1 = format_phone(lead.get("ddd1", ""), lead.get("telefone1", "")) or "-"
+        phone2 = format_phone(lead.get("ddd2", ""), lead.get("telefone2", "")) or "-"
+        wa_confirmado = "Sim" if lead.get("whatsapp_confirmado") else "Não"
+        site_status = lead.get("site_status") or "Nao verificado"
 
-        st.markdown("---")
-        col_left, col_right = st.columns([1.2, 1])
+        st.markdown(
+            "<div style='background:#1A1D27;border:1px solid #2A2F3A;border-radius:16px;padding:20px 20px 16px 20px;margin:4px 0 14px 0;'>"
+            "<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;'>"
+            "<div style='min-width:260px;flex:1;'>"
+            f"<div style='font-size:1.45rem;font-weight:800;color:#F3F4F6;line-height:1.2;'>{empresa_display_name(lead)}</div>"
+            f"<div style='color:#A0A6B5;font-size:0.86rem;margin-top:6px;'>{lead.get('razao_social') or '-'} · {format_cnpj(lead.get('cnpj'))}</div>"
+            f"<div style='color:#C7CEDA;font-size:0.86rem;margin-top:10px;line-height:1.55;'>{cnae}<br>{location}</div>"
+            "</div>"
+            "<div style='text-align:right;'>"
+            f"<span style='display:inline-block;background:#1f2635;border:1px solid #364055;color:#dce5f2;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap;'>{status}</span>"
+            "</div>"
+            "</div>"
+            "<div style='display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px;margin-top:18px;'>"
+            f"<div><div class='small-muted'>Abertura</div><div style='color:#EEF2F7;font-weight:600;margin-top:4px;'>{format_date_br(lead.get('data_abertura'))}</div></div>"
+            f"<div><div class='small-muted'>Capital</div><div style='color:#EEF2F7;font-weight:600;margin-top:4px;'>{format_currency_br(lead.get('capital_social'))}</div></div>"
+            f"<div><div class='small-muted'>Situação</div><div style='color:#EEF2F7;font-weight:600;margin-top:4px;'>{lead.get('situacao_cadastral') or '-'}</div></div>"
+            f"<div><div class='small-muted'>WhatsApp confirmado</div><div style='color:#EEF2F7;font-weight:600;margin-top:4px;'>{wa_confirmado}</div></div>"
+            "</div>"
+            "<div style='display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px;margin-top:14px;padding-top:14px;border-top:1px solid #2A2F3A;'>"
+            f"<div><div class='small-muted'>Telefone 1</div><div style='color:#DDE3EE;margin-top:4px;font-size:0.9rem;'>{phone1}</div></div>"
+            f"<div><div class='small-muted'>Telefone 2</div><div style='color:#DDE3EE;margin-top:4px;font-size:0.9rem;'>{phone2}</div></div>"
+            f"<div><div class='small-muted'>E-mail</div><div style='color:#DDE3EE;margin-top:4px;font-size:0.9rem;word-break:break-word;'>{lead.get('email') or '-'}</div></div>"
+            f"<div><div class='small-muted'>Site</div><div style='color:#DDE3EE;margin-top:4px;font-size:0.9rem;word-break:break-word;'>{site_status}{('<br>' + lead.get('site_url')) if lead.get('site_url') else ''}</div></div>"
+            "</div>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+        with st.expander("Legenda de status", expanded=False):
+            st.caption("Novo/Selecionado = pré-contato · Contatado/Respondeu = contato realizado · Interessado = quis demo/proposta · Negociação = em negociação · Cliente fechado = contrato fechado · Perdido = não prosseguiu · Não contatar = opt-out.")
+
+        col_left, col_right = st.columns([1.45, 1], vertical_alignment="top")
         with col_left:
-            st.markdown("### Mensagem e contato")
-            _render_lead_actions(lead, key_prefix="detail_")
+            with st.container(border=True):
+                st.markdown("#### Mensagem e contato")
+                _render_lead_actions(lead, key_prefix="detail_")
         with col_right:
-            st.markdown("### Dados do lead")
-            with st.form(f"lead_edit_{cnpj}"):
-                telefone_extra = st.text_input("Telefone adicional", value=lead.get("telefone_extra") or "")
-                proximo_followup = st.text_input("Proximo follow-up (data/nota)", value=lead.get("proximo_followup") or "")
-                observacoes = st.text_area("Observacoes", value=lead.get("observacoes") or "", height=160)
-                submitted = st.form_submit_button("Salvar dados do lead")
-                if submitted:
-                    update_lead(cnpj, telefone_extra=telefone_extra.strip(), proximo_followup=proximo_followup.strip(), observacoes=observacoes)
-                    add_interacao(cnpj, "nota", "Dados do lead atualizados (telefone extra/follow-up/observacoes).")
-                    clear_caches()
-                    st.success("Dados salvos.")
-                    st.rerun()
-            st.markdown("### Registrar interacao")
-            with st.form(f"interacao_{cnpj}"):
-                tipo = st.selectbox("Tipo", ["nota", "ligacao", "whatsapp", "email", "reuniao", "retorno", "outro"])
-                desc = st.text_area("Descricao", height=100)
-                reg = st.form_submit_button("Registrar interacao")
-                if reg:
-                    if not desc.strip():
-                        st.error("Descreva a interacao.")
-                    else:
-                        add_interacao(cnpj, tipo, desc.strip())
+            with st.container(border=True):
+                st.markdown("#### Dados do lead")
+                with st.form(f"lead_edit_{cnpj}"):
+                    telefone_extra = st.text_input("Telefone adicional", value=lead.get("telefone_extra") or "")
+                    proximo_followup = st.text_input("Próximo follow-up (data/nota)", value=lead.get("proximo_followup") or "")
+                    observacoes = st.text_area("Observações", value=lead.get("observacoes") or "", height=140)
+                    submitted = st.form_submit_button("Salvar dados do lead", use_container_width=True)
+                    if submitted:
+                        update_lead(cnpj, telefone_extra=telefone_extra.strip(), proximo_followup=proximo_followup.strip(), observacoes=observacoes)
+                        add_interacao(cnpj, "nota", "Dados do lead atualizados (telefone extra/follow-up/observações).")
                         clear_caches()
-                        st.success("Interacao registrada.")
+                        st.success("Dados salvos.")
                         st.rerun()
-            st.markdown("### Historico")
-            interacoes = get_interacoes(cnpj, limit=100)
-            if not interacoes:
-                st.caption("Sem interacoes ainda.")
-            else:
-                for it in interacoes:
-                    st.markdown("<div class='vynox-card' style='padding:8px 10px;'><div class='small-muted'>" + str(it['created_at']) + " - " + str(it['tipo']) + "</div><div style='font-size:0.9rem;'>" + str(it['descricao']) + "</div></div>", unsafe_allow_html=True)
-            message_history = get_lead_messages(cnpj, limit=100)
-            sent_messages = [item for item in message_history if item["status"] == "Enviada"]
-            invalid_numbers = [item for item in message_history if item["status"] == "N\u00famero inexistente"]
-            with st.expander(
-                f"Hist\u00f3rico WhatsApp ({len(sent_messages)} enviadas; {len(invalid_numbers)} n\u00fameros inexistentes)",
-                expanded=bool(sent_messages or invalid_numbers),
-            ):
-                if not sent_messages and not invalid_numbers:
-                    st.caption("As mensagens e n\u00fameros registrados aparecer\u00e3o aqui.")
-                for item in invalid_numbers:
-                    st.warning(f"{item['created_at']} \u00b7 {item['telefone']} marcado como inexistente; mensagem n\u00e3o enviada.")
-                for item in sent_messages:
-                    st.caption(f"{item['sent_at'] or item['created_at']} \u00b7 {item['canal']} \u00b7 {item['telefone']}")
-                    st.text_area(
-                        "Texto enviado",
-                        value=item["conteudo"],
-                        height=130,
-                        disabled=True,
-                        key=f"sent_lead_message_{item['id']}",
-                    )
-            st.markdown("### Zona de risco")
-            if st.button("Excluir lead do CRM", key=f"delete_{cnpj}"):
-                delete_lead(cnpj)
-                clear_caches()
-                st.session_state["crm_selected_cnpj"] = ""
-                st.success("Lead removido do CRM.")
-                st.rerun()
+
+            with st.container(border=True):
+                st.markdown("#### Registrar interação")
+                with st.form(f"interacao_{cnpj}"):
+                    tipo = st.selectbox("Tipo", ["nota", "ligacao", "whatsapp", "email", "reuniao", "retorno", "outro"])
+                    desc = st.text_area("Descrição", height=100, placeholder="Resumo objetivo do contato...")
+                    reg = st.form_submit_button("Registrar interação", use_container_width=True)
+                    if reg:
+                        if not desc.strip():
+                            st.error("Descreva a interação.")
+                        else:
+                            add_interacao(cnpj, tipo, desc.strip())
+                            clear_caches()
+                            st.success("Interação registrada.")
+                            st.rerun()
+
+            with st.container(border=True):
+                st.markdown("#### Histórico")
+                interacoes = get_interacoes(cnpj, limit=100)
+                if not interacoes:
+                    st.caption("Sem interações ainda.")
+                else:
+                    for it in interacoes[:8]:
+                        st.markdown(
+                            "<div style='padding:10px 0;border-bottom:1px solid #2A2F3A;'>"
+                            f"<div class='small-muted'>{it['created_at']} · {it['tipo']}</div>"
+                            f"<div style='font-size:0.9rem;color:#E4E8EF;margin-top:4px;line-height:1.45;'>{it['descricao']}</div>"
+                            "</div>",
+                            unsafe_allow_html=True,
+                        )
+                    if len(interacoes) > 8:
+                        st.caption(f"+{len(interacoes) - 8} interação(ões) anteriores")
+                message_history = get_lead_messages(cnpj, limit=100)
+                sent_messages = [item for item in message_history if item["status"] == "Enviada"]
+                invalid_numbers = [item for item in message_history if item["status"] == "N\u00famero inexistente"]
+                with st.expander(
+                    f"Histórico WhatsApp ({len(sent_messages)} enviadas; {len(invalid_numbers)} nº inexistentes)",
+                    expanded=False,
+                ):
+                    if not sent_messages and not invalid_numbers:
+                        st.caption("As mensagens e números registrados aparecerão aqui.")
+                    for item in invalid_numbers:
+                        st.warning(f"{item['created_at']} · {item['telefone']} marcado como inexistente; mensagem não enviada.")
+                    for item in sent_messages:
+                        st.caption(f"{item['sent_at'] or item['created_at']} · {item['canal']} · {item['telefone']}")
+                        st.text_area(
+                            "Texto enviado",
+                            value=item["conteudo"],
+                            height=130,
+                            disabled=True,
+                            key=f"sent_lead_message_{item['id']}",
+                        )
+
+            with st.container(border=True):
+                st.markdown("#### Zona de risco")
+                st.caption("Ação permanente para este lead no CRM.")
+                if st.button("Excluir lead do CRM", key=f"delete_{cnpj}", use_container_width=True):
+                    delete_lead(cnpj)
+                    clear_caches()
+                    st.session_state["crm_selected_cnpj"] = ""
+                    st.success("Lead removido do CRM.")
+                    st.rerun()
 
 
 def page_listas():

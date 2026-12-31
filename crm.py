@@ -271,24 +271,26 @@ def mark_lead_message_number_invalid(message_id: int) -> bool:
             (int(message_id),),
         )
         lead = conn.execute(
-            "SELECT whatsapp_numero, telefone_extra FROM leads WHERE cnpj=?",
+            "SELECT whatsapp_numero, telefone_extra, status FROM leads WHERE cnpj=?",
             (row["lead_cnpj"],),
         ).fetchone()
         invalid_digits = _phone_digits(row["telefone"])
+        updates = ["status='Não contatar'", "updated_at=?"]
+        params = [now]
         if lead and invalid_digits:
-            fields = []
             if _phone_digits(lead["whatsapp_numero"]) == invalid_digits:
-                fields.extend(["whatsapp_numero=NULL", "whatsapp_confirmado=0"])
+                updates.extend(["whatsapp_numero=NULL", "whatsapp_confirmado=0"])
             if _phone_digits(lead["telefone_extra"]) == invalid_digits:
-                fields.append("telefone_extra=NULL")
-            if fields:
-                conn.execute(
-                    f"UPDATE leads SET {', '.join(fields)}, updated_at=? WHERE cnpj=?",
-                    (now, row["lead_cnpj"]),
-                )
+                updates.append("telefone_extra=NULL")
+        params.append(row["lead_cnpj"])
+        conn.execute(f"UPDATE leads SET {', '.join(updates)} WHERE cnpj=?", params)
         conn.execute(
             "INSERT INTO interacoes (lead_cnpj, tipo, descricao, created_at) VALUES (?, 'whatsapp_numero_inexistente', ?, ?)",
-            (row["lead_cnpj"], f"Número {row['telefone']} marcado como inexistente no WhatsApp; mensagem não enviada ({row['canal']}).", now),
+            (row["lead_cnpj"], f"Número {row['telefone']} marcado como inexistente no WhatsApp; lead movido para Não contatar; mensagem não enviada ({row['canal']}).", now),
+        )
+        conn.execute(
+            "INSERT INTO interacoes (lead_cnpj, tipo, descricao, created_at) VALUES (?, 'status', ?, ?)",
+            (row["lead_cnpj"], "Status alterado para Não contatar (número inexistente no WhatsApp).", now),
         )
         return True
 
@@ -434,6 +436,25 @@ def get_lead_stats() -> Dict[str, Any]:
         "fechados": by.get("Cliente fechado", 0),
         "perdidos": by.get("Perdido", 0),
         "nao_contatar": by.get("Não contatar", 0),
+    }
+
+
+def count_leads_by_contact() -> Dict[str, int]:
+    placeholders = ",".join("?" for _ in CONTACTED_LEAD_STATUSES)
+    condition = (
+        "COALESCE(NULLIF(TRIM(data_primeiro_contato),''),'') != '' "
+        f"OR status IN ({placeholders})"
+    )
+    with db_session() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+        contacted = conn.execute(
+            f"SELECT COUNT(*) FROM leads WHERE {condition}",
+            list(CONTACTED_LEAD_STATUSES),
+        ).fetchone()[0]
+    return {
+        "total": int(total),
+        "contatados": int(contacted),
+        "nao_contatados": int(total) - int(contacted),
     }
 
 

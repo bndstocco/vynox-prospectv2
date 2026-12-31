@@ -1,0 +1,12 @@
+﻿        with f1:
+            status_f = st.selectbox("Status", ["Todos"] + LEAD_STATUSES, index=0)
+        with f2:
+        with f7:
+            somente_whatsapp = st.checkbox("Somente WhatsApp confirmado", key="crm_wa")
+        with f8:
+            contato = st.selectbox("Contato", ["NÃ£o contatados", "JÃ¡ contatados", "Todos"], index=2, key="crm_contact")
+
+        filters = {"status": status_f, "q": q, "uf": uf, "municipio": municipio, "cnae": cnae, "site_status": site_status, "somente_whatsapp": somente_whatsapp, "contato": contato}
+        contact_counts = count_leads_by_contact()
+        st.caption(f"No CRM: {contact_counts['total']} leads Â· {contact_counts['contatados']} jÃ¡ contatados Â· {contact_counts['nao_contatados']} nÃ£o contatados")
+        rows_per_page = 25

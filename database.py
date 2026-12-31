@@ -9,7 +9,10 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Iterator, Optional
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if os.environ.get("VYNOX_BASE_DIR"):
+    BASE_DIR = os.environ["VYNOX_BASE_DIR"]
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 RECEITA_DIR = os.path.join(DATA_DIR, "receita")
 DB_PATH = os.path.join(DATA_DIR, "vynox.db")
