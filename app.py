@@ -36,6 +36,8 @@ from search import (
 )
 from crm import (
     LEAD_STATUSES,
+    migrate_legacy_statuses,
+    normalize_lead_status,
     add_lead_from_empresa,
     add_leads_bulk,
     get_lead,
@@ -118,6 +120,11 @@ def cached_ufs():
 @st.cache_resource(show_spinner=False)
 def initialize_database_once(schema_version: str = "v3"):
     init_db(schema_version=schema_version)
+    try:
+        migrate_legacy_statuses()
+    except Exception:
+        # Não bloqueia a UI se a migração falhar (ex.: DB bloqueado por import).
+        pass
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -262,14 +269,16 @@ def page_dashboard():
     by = lead_stats.get("status_counts", {})
 
     pipeline = [
-        ("Selecionado", by.get("Selecionado", 0) + by.get("Novo", 0), "#6f63d8"),
+        ("Selecionado", by.get("Selecionado", 0), "#6f63d8"),
         ("Contatado", by.get("Contatado", 0), "#2f8f67"),
-        ("Negociação", by.get("Negociação", 0), "#c7772f"),
-        ("Cliente fechado", by.get("Cliente fechado", 0), "#2a9a67"),
+        ("Diagnóstico", by.get("Diagnóstico", 0), "#2f8f9f"),
+        ("Interessado", by.get("Interessado", 0), "#b85c93"),
+        ("Call", by.get("Call", 0), "#c7772f"),
+        ("Fechado", by.get("Fechado", 0), "#2a9a67"),
     ]
 
     st.markdown("#### Pipeline")
-    cols = st.columns(4)
+    cols = st.columns(6)
     for col, (label, value, color) in zip(cols, pipeline):
         with col:
             st.markdown(
@@ -808,7 +817,7 @@ def page_crm():
     with tab_tabela:
         f1, f2, f3, f4 = st.columns([1.1, 1.5, 0.7, 1.1])
         with f1:
-            status_options = ["Todos", "Selecionado", "Contatado", "Respondeu", "Interessado", "Negociação", "Cliente fechado", "Perdido", "Não contatar"]
+            status_options = ["Todos"] + LEAD_STATUSES
             status_f = st.selectbox("Status", status_options, index=0, key="crm_status_filter")
         with f2:
             q = st.text_input("Buscar (nome/CNPJ)")
@@ -865,8 +874,8 @@ def page_crm():
                 empresa_ctx = dict(lead)
                 empresa_ctx["segmento"] = lead.get("cnae_principal_desc") or "seu segmento"
                 personalized_message = render_message(quick_template_text, empresa_ctx, telefone=phone)
-                current_status = lead.get("status") if lead.get("status") in LEAD_STATUSES else "Selecionado"
-                status_options = [s for s in LEAD_STATUSES if s != "Novo"]
+                current_status = normalize_lead_status(lead.get("status"))
+                status_options = LEAD_STATUSES
                 status_idx = status_options.index(current_status) if current_status in status_options else 0
                 location = " / ".join(x for x in (lead.get("municipio_nome"), lead.get("uf")) if x) or "-"
                 segment = (lead.get("cnae_principal_desc") or "Segmento não informado")
@@ -927,14 +936,16 @@ def page_crm():
     with tab_kanban:
         all_leads = list_leads({}, limit=2000)
         st.caption("Use o seletor no card para mover o lead entre etapas.")
-        status_options = [s for s in LEAD_STATUSES if s != "Novo"]
+        status_options = LEAD_STATUSES
         groups = [
             ("Selecionado", "#6f63d8"),
             ("Contatado", "#2f8f67"),
-            ("Negociação", "#c7772f"),
-            ("Cliente fechado", "#2a9a67"),
+            ("Diagnóstico", "#2f8f9f"),
+            ("Interessado", "#b85c93"),
+            ("Call", "#c7772f"),
+            ("Fechado", "#2a9a67"),
         ]
-        cols = st.columns(4)
+        cols = st.columns(6)
         for col, (status, color) in zip(cols, groups):
                 with col:
                     items = [l for l in all_leads if (l.get("status") if l.get("status") in LEAD_STATUSES else "Selecionado") == status]
@@ -1038,7 +1049,7 @@ def page_crm():
         )
 
         with st.expander("Legenda de status", expanded=False):
-            st.caption("Novo/Selecionado = pré-contato · Contatado/Respondeu = contato realizado · Interessado = quis demo/proposta · Negociação = em negociação · Cliente fechado = contrato fechado · Perdido = não prosseguiu · Não contatar = opt-out.")
+            st.caption("Selecionado = lead escolhido para prospecção · Diagnóstico = contato/diagnóstico em andamento · Interessado = demonstrou interesse · Call = reunião/call agendada ou em negociação ativa · Fechado = cliente fechado · Não contatar = opt-out/não abordar.")
 
         col_left, col_right = st.columns([1.45, 1], vertical_alignment="top")
         with col_left:

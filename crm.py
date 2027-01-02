@@ -4,25 +4,39 @@ from typing import Any, Dict, List, Optional, Tuple
 from database import db_session, get_connection, now_iso
 
 LEAD_STATUSES = [
-    "Novo",
     "Selecionado",
     "Contatado",
-    "Respondeu",
+    "Diagnóstico",
     "Interessado",
-    "Negociação",
-    "Cliente fechado",
-    "Perdido",
+    "Call",
+    "Fechado",
     "Não contatar",
 ]
+
+# Status que representam avanço/contato já realizado (filtros/contadores).
 CONTACTED_LEAD_STATUSES = (
     "Contatado",
-    "Respondeu",
+    "Diagnóstico",
     "Interessado",
+    "Call",
+    "Fechado",
+    "Não contatar",
+    # legados (dados antigos)
+    "Respondeu",
     "Negociação",
     "Cliente fechado",
     "Perdido",
-    "Não contatar",
 )
+
+# Mapeamento de status legados -> modelo atual.
+LEGACY_STATUS_MAP = {
+    "Novo": "Selecionado",
+    "Respondeu": "Interessado",
+    "Negociação": "Call",
+    "Negociacao": "Call",
+    "Cliente fechado": "Fechado",
+    "Perdido": "Não contatar",
+}
 
 
 def _normalize_cnpj(cnpj: str) -> str:
@@ -422,20 +436,55 @@ def count_leads_by_status() -> Dict[str, int]:
     return out
 
 
+def migrate_legacy_statuses() -> Dict[str, int]:
+    """Migra status antigos para o novo modelo. Seguro para rodar várias vezes."""
+    conn = get_connection()
+    cur = conn.cursor()
+    changed: Dict[str, int] = {}
+    now = now_iso()
+    for old, new_status in LEGACY_STATUS_MAP.items():
+        cur.execute("SELECT COUNT(*) as c FROM leads WHERE status=?", (old,))
+        count = int(cur.fetchone()["c"] or 0)
+        if count <= 0:
+            continue
+        cur.execute("UPDATE leads SET status=?, updated_at=? WHERE status=?", (new_status, now, old))
+        cur.execute(
+            "INSERT INTO interacoes (lead_cnpj, tipo, descricao, created_at) "
+            "SELECT cnpj, 'status', ?, ? FROM leads WHERE status=? AND updated_at=?",
+            (f"Status migrado automaticamente de '{old}' para '{new_status}'.", now, new_status, now),
+        )
+        changed[old] = count
+    conn.commit()
+    conn.close()
+    return changed
+
+
+def normalize_lead_status(status: Optional[str]) -> str:
+    s = (status or "").strip()
+    if not s:
+        return "Selecionado"
+    if s in LEAD_STATUSES:
+        return s
+    return LEGACY_STATUS_MAP.get(s, "Selecionado")
+
+
 def get_lead_stats() -> Dict[str, Any]:
     by = count_leads_by_status()
-    total = sum(by.values())
+    # normaliza contagem para o modelo atual (inclui legados remanescentes)
+    normalized = {s: 0 for s in LEAD_STATUSES}
+    for raw_status, count in by.items():
+        normalized[normalize_lead_status(raw_status)] = normalized.get(normalize_lead_status(raw_status), 0) + int(count or 0)
+    total = sum(normalized.values())
     return {
         "total_leads": total,
-        "status_counts": by,
-        "selecionados": by.get("Selecionado", 0) + by.get("Novo", 0),
-        "contatados": by.get("Contatado", 0),
-        "respondeu": by.get("Respondeu", 0),
-        "interessados": by.get("Interessado", 0),
-        "negociacao": by.get("Negociação", 0),
-        "fechados": by.get("Cliente fechado", 0),
-        "perdidos": by.get("Perdido", 0),
-        "nao_contatar": by.get("Não contatar", 0),
+        "status_counts": normalized,
+        "selecionados": normalized.get("Selecionado", 0),
+        "contatados": normalized.get("Contatado", 0),
+        "diagnostico": normalized.get("Diagnóstico", 0),
+        "interessados": normalized.get("Interessado", 0),
+        "call": normalized.get("Call", 0),
+        "fechados": normalized.get("Fechado", 0),
+        "nao_contatar": normalized.get("Não contatar", 0),
     }
 
 
